@@ -25,10 +25,7 @@ export function applyTerminalColdActivation(controller: TerminalParkingFoundatio
     activationDeferralPlanRevisionRef,
     activationDeferredMountTabIdsByWorktreeRef,
     activeGroupIdByWorktree,
-    activeTabId,
-    activeTabIdByWorktree,
     activeWorktreeDeferralHostId,
-    activityTerminalPortals,
     backgroundMountTabIdsByWorktreeRef,
     groupsByWorktree,
     hydrationSucceeded,
@@ -36,7 +33,6 @@ export function applyTerminalColdActivation(controller: TerminalParkingFoundatio
     layoutByWorktree,
     mountedWorktreeIdsRef,
     pairedRuntimeParkingEnvironmentIds,
-    pendingStartupByTabId,
     renderedActiveWorktreeId,
     startupTerminalTabHoldRef,
     startupWorktreeRefreshCompleted,
@@ -68,45 +64,17 @@ export function applyTerminalColdActivation(controller: TerminalParkingFoundatio
     const worktreeTabs = tabsByWorktree[renderedActiveWorktreeId] ?? []
     const coldActivationDeferralEnabled =
       terminalParkingEnabled && terminalTitleSnapshotAuthorityEnabled
-    const immediateTabIds = new Set<string>()
-    if (activeTabId) {
-      immediateTabIds.add(activeTabId)
-    }
-    const rememberedActiveTabId = activeTabIdByWorktree[renderedActiveWorktreeId]
-    if (rememberedActiveTabId) {
-      immediateTabIds.add(rememberedActiveTabId)
-    }
-    const unifiedTabById = new Map(
-      (useAppStore.getState().unifiedTabsByWorktree[renderedActiveWorktreeId] ?? []).map(
-        (unifiedTab) => [unifiedTab.id, unifiedTab]
-      )
+    const storeState = useAppStore.getState()
+    const immediateTabIds = collectImmediateColdActivationTabIds(
+      controller,
+      renderedActiveWorktreeId,
+      storeState
     )
-    for (const group of groupsByWorktree[renderedActiveWorktreeId] ?? []) {
-      if (!group.activeTabId) {
-        continue
-      }
-      immediateTabIds.add(group.activeTabId)
-      const activeUnifiedTab = unifiedTabById.get(group.activeTabId)
-      if (activeUnifiedTab?.contentType === 'terminal') {
-        immediateTabIds.add(activeUnifiedTab.entityId)
-      }
-    }
-    for (const portal of activityTerminalPortals) {
-      if (portal.worktreeId === renderedActiveWorktreeId) {
-        immediateTabIds.add(portal.tabId)
-      }
-    }
-    for (const tab of worktreeTabs) {
-      if (pendingStartupByTabId[tab.id] !== undefined) {
-        immediateTabIds.add(tab.id)
-      }
-    }
     const activationHostSupportsDeferral = canDeferColdActivationTabsForHost({
       executionHostId: activeWorktreeDeferralHostId,
       pairedRuntimeParkingEnvironmentIds
     })
     // Unbound saved tabs have no output to watch, so they wait regardless of parking support (#39166).
-    const storeState = useAppStore.getState()
     const heldUnboundTabIds = new Set(
       worktreeTabs
         .filter(
@@ -184,15 +152,26 @@ export function applyTerminalColdActivation(controller: TerminalParkingFoundatio
       })
     }
     mountedWorktreeIdsRef.current.add(renderedActiveWorktreeId)
-    // Why: the other grid view members are on screen too, so they mount every tab now instead of
-    // keeping a hidden worktree's targeted background mounts.
+    // Visible workspaces still hold hidden restored tabs until they are shown or explicitly started.
     for (const workspaceId of visibleWorkspaceIds) {
       if (workspaceId === renderedActiveWorktreeId) {
         continue
       }
+      const visibleTabs = tabsByWorktree[workspaceId] ?? []
+      const visibleTabById = new Map(visibleTabs.map((tab) => [tab.id, tab]))
+      planColdActivationTabDeferral({
+        restrictions: backgroundMountTabIdsByWorktreeRef.current,
+        deferredMountTabIdsByWorktree: activationDeferredMountTabIdsByWorktreeRef.current,
+        worktreeId: workspaceId,
+        allTabIds: visibleTabs.map((tab) => tab.id),
+        isTabLive: (tabId, worktreeId) => hasRegisteredRuntimeTerminalTab(tabId, worktreeId),
+        isTabDeferrable: (tabId) => {
+          const tab = visibleTabById.get(tabId)
+          return tab !== undefined && isUnboundRestoredTerminalTab(tab, storeState)
+        },
+        immediateTabIds: collectImmediateColdActivationTabIds(controller, workspaceId, storeState)
+      })
       mountedWorktreeIdsRef.current.add(workspaceId)
-      backgroundMountTabIdsByWorktreeRef.current.delete(workspaceId)
-      activationDeferredMountTabIdsByWorktreeRef.current.delete(workspaceId)
     }
   } else {
     lastActivationWorktreeIdRef.current = null
@@ -235,3 +214,58 @@ export function applyTerminalColdActivation(controller: TerminalParkingFoundatio
 
 export type TerminalColdActivationController = TerminalParkingFoundation &
   ReturnType<typeof applyTerminalColdActivation>
+
+function collectImmediateColdActivationTabIds(
+  controller: TerminalParkingFoundation,
+  worktreeId: string,
+  storeState: ReturnType<typeof useAppStore.getState>
+): Set<string> {
+  const {
+    activeTabId,
+    activeTabIdByWorktree,
+    activityTerminalPortals,
+    groupsByWorktree,
+    pendingStartupByTabId,
+    tabsByWorktree
+  } = controller
+  const groups = groupsByWorktree[worktreeId] ?? []
+  const immediateTabIds = new Set<string>()
+  // Group selection is authoritative; legacy terminal selection can remain remembered under chat.
+  if (groups.length === 0) {
+    if (worktreeId === controller.renderedActiveWorktreeId && activeTabId) {
+      immediateTabIds.add(activeTabId)
+    }
+    const rememberedActiveTabId = activeTabIdByWorktree[worktreeId]
+    if (rememberedActiveTabId) {
+      immediateTabIds.add(rememberedActiveTabId)
+    }
+  }
+  const unifiedTabById = new Map(
+    (storeState.unifiedTabsByWorktree[worktreeId] ?? []).map((unifiedTab) => [
+      unifiedTab.id,
+      unifiedTab
+    ])
+  )
+  for (const group of groups) {
+    if (!group.activeTabId) {
+      continue
+    }
+    const activeUnifiedTab = unifiedTabById.get(group.activeTabId)
+    if (activeUnifiedTab?.contentType === 'terminal') {
+      immediateTabIds.add(activeUnifiedTab.entityId)
+    } else if (!activeUnifiedTab) {
+      immediateTabIds.add(group.activeTabId)
+    }
+  }
+  for (const portal of activityTerminalPortals) {
+    if (portal.worktreeId === worktreeId) {
+      immediateTabIds.add(portal.tabId)
+    }
+  }
+  for (const tab of tabsByWorktree[worktreeId] ?? []) {
+    if (pendingStartupByTabId[tab.id] !== undefined) {
+      immediateTabIds.add(tab.id)
+    }
+  }
+  return immediateTabIds
+}
