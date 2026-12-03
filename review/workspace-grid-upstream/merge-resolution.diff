@@ -1,0 +1,902 @@
+commit 6a088b246fc7dc862cb140c10ce18010854cbd42
+Merge: ad66d35b9e 1aebcf3026
+Author:     hyunseung <ardimento22@naver.com>
+AuthorDate: Fri Dec 4 01:54:16 2026 +0900
+Commit:     hyunseung <ardimento22@naver.com>
+CommitDate: Fri Dec 4 01:54:16 2026 +0900
+
+    Merge upstream main into workspace grid view
+    
+    Reconcile Native Chat window-level surfaces with visible grid members,
+    keeping keyboard ownership on the focused workspace and preserving
+    upstream slot reuse, handoff de-duplication, and cached tab selection.
+    
+    Merge stablyai/orca main at 1aebcf3026 into author head ad66d35b9e.
+    The restored-terminal and pair-orientation follow-ups are not included.
+
+diff --git a/src/renderer/src/components/native-chat/pane/routing/NativeChatSurfaceHost.tsx b/src/renderer/src/components/native-chat/pane/routing/NativeChatSurfaceHost.tsx
+index b34c3693a9..d4361a729a 100644
+--- a/src/renderer/src/components/native-chat/pane/routing/NativeChatSurfaceHost.tsx
++++ b/src/renderer/src/components/native-chat/pane/routing/NativeChatSurfaceHost.tsx
+@@ -1,135 +1,31 @@
+ import { Activity, memo, Suspense, useCallback, useMemo, useState } from 'react'
+ import { lazyWithRetry as lazy } from '@/app-shell/startup/lazy-with-retry'
+-import type { Tab, TabGroup } from '../../../../../../shared/workspace-layout/tab-groups/tab-types'
+ import { useAppStore } from '@/store'
+ import { useWindowBackdropActive } from '@/app-shell/appearance/window-backdrop'
+-import type { WorktreeRuntimeOwnerState } from '@/lib/workspace/ownership/worktree-runtime-owner-state'
+-import {
+-  sameStructuredAgentSessionOwnerInputs,
+-  snapshotStructuredAgentSessionOwnerInputs,
+-  structuredAgentSessionOwnerForTab,
+-  structuredAgentSessionTargetForHost
+-} from '@/runtime/native-chat/session-ownership/structured-agent-session-owner'
++import { structuredAgentSessionTargetForHost } from '@/runtime/native-chat/session-ownership/structured-agent-session-owner'
+ import { ActivityPortalContainer } from '@/components/ui/activity-portal-container'
+ import { takePendingChatPaneFlash } from '@/components/terminal-pane/input/focus/focused-pane-rim-flash'
+ import { RetainedPaneHost } from '../../../tab-group/retained-pane/RetainedPaneHost'
+ import { NativeChatComposerEditorOwner } from '../../composer/editor/native-chat-composer-editor-owner'
+ import { NativeChatHostOutageOwner } from '../../host-access/native-chat-host-outage-owner'
+ import { NativeChatPaneLifetime } from '../ownership/native-chat-pane-lifetime'
+-import { isStructuredTab } from '../../../../../../shared/agent-session/view/structured-agent-session-tab'
+ import { NativeChatViewTabContext } from '../ownership/native-chat-view-memory'
+ import {
+   assignNativeChatSurfaceSlots,
+   EMPTY_NATIVE_CHAT_SURFACE_SLOT_STATE,
+   type NativeChatSurfaceSlotState,
+-  type ShownNativeChatSurfaceEntry,
+-  type StructuredAgentSessionTab
++  type ShownNativeChatSurfaceEntry
+ } from './native-chat-surface-slots'
+ 
+-const NativeChatView = lazy(() => import('../../NativeChatView'))
+-
+-const EMPTY_UNIFIED_TABS: readonly Tab[] = []
+-const EMPTY_GROUPS: readonly TabGroup[] = []
++import { focusWorkspaceGridViewMember } from '@/lib/workspace/grid-view/workspace-grid-view-actions'
++import {
++  createNativeChatSurfaceEntriesSelector,
++  sameNativeChatSurfaceEntries
++} from './native-chat-surface-entries'
+ 
+-function isStructuredAgentSessionTab(tab: Tab): tab is StructuredAgentSessionTab {
+-  return isStructuredTab(tab) && Boolean(tab.agentSessionAgent)
+-}
++export { createNativeChatSurfaceEntriesSelector } from './native-chat-surface-entries'
+ 
+-function resolveShownEntries(
+-  state: ReturnType<typeof useAppStore.getState>,
+-  worktreeId: string,
+-  unifiedTabs: readonly Tab[],
+-  groups: readonly TabGroup[],
+-  activeGroupId: string | undefined,
+-  options: { isActive: boolean; preparingHandoff: boolean; handoffId: string | null },
+-  hintIndexes?: ReadonlyMap<string, number>
+-): {
+-  entries: ShownNativeChatSurfaceEntry[]
+-  needsOwnerInputs: boolean
+-  tabIndexes: Map<string, number>
+-} {
+-  const tabIndexes = new Map<string, number>()
+-  if (unifiedTabs.length === 0 || groups.length === 0) {
+-    return { entries: [], needsOwnerInputs: false, tabIndexes }
+-  }
+-  const wantedTabIds = new Set<string>()
+-  for (const group of groups) {
+-    if (group.activeTabId) {
+-      wantedTabIds.add(group.activeTabId)
+-    }
+-  }
+-  if (wantedTabIds.size === 0) {
+-    return { entries: [], needsOwnerInputs: false, tabIndexes }
+-  }
+-  const tabById = new Map<string, StructuredAgentSessionTab>()
+-  if (hintIndexes && hintIndexes.size > 0) {
+-    for (const tabId of wantedTabIds) {
+-      const hint = hintIndexes.get(tabId)
+-      if (hint === undefined || hint >= unifiedTabs.length) {
+-        continue
+-      }
+-      const candidate = unifiedTabs[hint]
+-      if (candidate?.id !== tabId) {
+-        continue
+-      }
+-      tabIndexes.set(tabId, hint)
+-      if (isStructuredAgentSessionTab(candidate)) {
+-        tabById.set(tabId, candidate)
+-      }
+-      wantedTabIds.delete(tabId)
+-    }
+-  }
+-  if (wantedTabIds.size > 0) {
+-    for (let index = 0; index < unifiedTabs.length; index += 1) {
+-      const tab = unifiedTabs[index]!
+-      if (!wantedTabIds.has(tab.id)) {
+-        continue
+-      }
+-      tabIndexes.set(tab.id, index)
+-      if (isStructuredAgentSessionTab(tab)) {
+-        tabById.set(tab.id, tab)
+-      }
+-      wantedTabIds.delete(tab.id)
+-      if (wantedTabIds.size === 0) {
+-        break
+-      }
+-    }
+-  }
+-  if (tabById.size === 0) {
+-    return { entries: [], needsOwnerInputs: false, tabIndexes }
+-  }
+-  const entries: ShownNativeChatSurfaceEntry[] = []
+-  const hasSplitGroups = groups.length > 1
+-  let needsOwnerInputs = false
+-  for (const group of groups) {
+-    if (!group.activeTabId) {
+-      continue
+-    }
+-    const tab = tabById.get(group.activeTabId)
+-    if (!tab) {
+-      continue
+-    }
+-    if (!tab.executionHostId) {
+-      needsOwnerInputs = true
+-    }
+-    const owner = structuredAgentSessionOwnerForTab(state, tab)
+-    if (!owner) {
+-      continue
+-    }
+-    entries.push({
+-      worktreeId,
+-      tab,
+-      groupId: group.id,
+-      owner,
+-      isActive: options.isActive,
+-      isFocusedGroup: options.isActive && group.id === activeGroupId,
+-      preparingHandoff: options.preparingHandoff,
+-      hasSplitGroups,
+-      handoffId: options.handoffId
+-    })
+-  }
+-  return { entries, needsOwnerInputs, tabIndexes }
+-}
++const NativeChatView = lazy(() => import('../../NativeChatView'))
+ 
+ const NativeChatSurfaceSlot = memo(function NativeChatSurfaceSlot({
+   entry
+@@ -139,8 +35,13 @@ const NativeChatSurfaceSlot = memo(function NativeChatSurfaceSlot({
+   const { tab, groupId, owner, worktreeId, isActive, isFocusedGroup, preparingHandoff } = entry
+   const focusGroup = useAppStore((state) => state.focusGroup)
+   const focusOwningGroup = useCallback(
+-    (targetGroupId: string) => focusGroup(worktreeId, targetGroupId),
+-    [focusGroup, worktreeId]
++    (targetGroupId: string) => {
++      if (entry.isWorktreeFocused === false) {
++        focusWorkspaceGridViewMember(worktreeId)
++      }
++      focusGroup(worktreeId, targetGroupId)
++    },
++    [focusGroup, worktreeId, entry.isWorktreeFocused]
+   )
+   const target = useMemo(() => structuredAgentSessionTargetForHost(owner), [owner])
+   const effectsConnected = isActive || preparingHandoff
+@@ -181,7 +82,7 @@ const NativeChatSurfaceSlot = memo(function NativeChatSurfaceSlot({
+                       sessionId={tab.entityId}
+                       agent={tab.agentSessionAgent}
+                       isVisible={isActive}
+-                      isFocusedGroup={isFocusedGroup}
++                      isFocusedGroup={isFocusedGroup && entry.isWorktreeFocused !== false}
+                       target={target}
+                     />
+                   </Suspense>
+@@ -195,167 +96,6 @@ const NativeChatSurfaceSlot = memo(function NativeChatSurfaceSlot({
+   )
+ })
+ 
+-function sameEntry(a: ShownNativeChatSurfaceEntry, b: ShownNativeChatSurfaceEntry): boolean {
+-  return (
+-    a.worktreeId === b.worktreeId &&
+-    a.tab === b.tab &&
+-    a.groupId === b.groupId &&
+-    a.owner === b.owner &&
+-    a.isActive === b.isActive &&
+-    a.isFocusedGroup === b.isFocusedGroup &&
+-    a.preparingHandoff === b.preparingHandoff &&
+-    a.hasSplitGroups === b.hasSplitGroups &&
+-    a.handoffId === b.handoffId
+-  )
+-}
+-
+-function sameEntries(
+-  a: readonly ShownNativeChatSurfaceEntry[],
+-  b: readonly ShownNativeChatSurfaceEntry[]
+-): boolean {
+-  return a.length === b.length && a.every((entry, index) => sameEntry(entry, b[index]!))
+-}
+-
+-const EMPTY_ENTRIES: readonly ShownNativeChatSurfaceEntry[] = []
+-
+-/**
+- * Memoized store selector for visible structured chat surfaces.
+- * Short-circuits on keyed slice references with zero tab traversal on unrelated store writes,
+- * and checks all legacy workspace-owner inputs whenever any shown tab lacks an executionHostId.
+- */
+-export function createNativeChatSurfaceEntriesSelector(): (
+-  state: ReturnType<typeof useAppStore.getState>,
+-  activeWorktreeId: string | null,
+-  isTerminalViewActive: boolean
+-) => readonly ShownNativeChatSurfaceEntry[] {
+-  let cached: {
+-    activeWorktreeId: string | null
+-    activeTabs: readonly Tab[]
+-    activeGroups: readonly TabGroup[]
+-    activeGroupId: string | undefined
+-    activeTabIndexes: Map<string, number>
+-    pendingId: string | null
+-    handoffWorktreeId: string | null
+-    handoffTabs: readonly Tab[]
+-    handoffGroups: readonly TabGroup[]
+-    handoffActiveGroupId: string | undefined
+-    handoffTabIndexes: Map<string, number>
+-    needsOwnerInputs: boolean
+-    ownerInputs: WorktreeRuntimeOwnerState | null
+-    entries: readonly ShownNativeChatSurfaceEntry[]
+-  } | null = null
+-
+-  return (state, activeWorktreeId, isTerminalViewActive) => {
+-    if (!isTerminalViewActive) {
+-      cached = null
+-      return EMPTY_ENTRIES
+-    }
+-    const activeTabs = activeWorktreeId
+-      ? (state.unifiedTabsByWorktree[activeWorktreeId] ?? EMPTY_UNIFIED_TABS)
+-      : EMPTY_UNIFIED_TABS
+-    const activeGroups = activeWorktreeId
+-      ? (state.groupsByWorktree[activeWorktreeId] ?? EMPTY_GROUPS)
+-      : EMPTY_GROUPS
+-    const activeGroupId = activeWorktreeId
+-      ? state.activeGroupIdByWorktree[activeWorktreeId]
+-      : undefined
+-    const pendingId = state.activePendingCreationId ?? null
+-    const pending = pendingId ? state.pendingWorktreeCreations[pendingId] : undefined
+-    const handoffWorktreeId =
+-      pending?.chatInputHandedOff && pending.worktreeId ? pending.worktreeId : null
+-    const hasDistinctHandoff = Boolean(handoffWorktreeId && handoffWorktreeId !== activeWorktreeId)
+-    const handoffTabs = hasDistinctHandoff
+-      ? (state.unifiedTabsByWorktree[handoffWorktreeId!] ?? EMPTY_UNIFIED_TABS)
+-      : EMPTY_UNIFIED_TABS
+-    const handoffGroups = hasDistinctHandoff
+-      ? (state.groupsByWorktree[handoffWorktreeId!] ?? EMPTY_GROUPS)
+-      : EMPTY_GROUPS
+-    const handoffActiveGroupId = hasDistinctHandoff
+-      ? state.activeGroupIdByWorktree[handoffWorktreeId!]
+-      : undefined
+-
+-    if (
+-      cached &&
+-      cached.activeWorktreeId === activeWorktreeId &&
+-      cached.activeTabs === activeTabs &&
+-      cached.activeGroups === activeGroups &&
+-      cached.activeGroupId === activeGroupId &&
+-      cached.pendingId === pendingId &&
+-      cached.handoffWorktreeId === handoffWorktreeId &&
+-      cached.handoffTabs === handoffTabs &&
+-      cached.handoffGroups === handoffGroups &&
+-      cached.handoffActiveGroupId === handoffActiveGroupId &&
+-      (!cached.needsOwnerInputs ||
+-        (cached.ownerInputs !== null &&
+-          sameStructuredAgentSessionOwnerInputs(cached.ownerInputs, state)))
+-    ) {
+-      return cached.entries
+-    }
+-
+-    const nextEntries: ShownNativeChatSurfaceEntry[] = []
+-    let needsOwnerInputs = false
+-    let activeTabIndexes = new Map<string, number>()
+-    let handoffTabIndexes = new Map<string, number>()
+-    if (activeWorktreeId) {
+-      const isHandoffActive = handoffWorktreeId === activeWorktreeId
+-      const resolved = resolveShownEntries(
+-        state,
+-        activeWorktreeId,
+-        activeTabs,
+-        activeGroups,
+-        activeGroupId,
+-        {
+-          isActive: true,
+-          preparingHandoff: isHandoffActive,
+-          handoffId: isHandoffActive ? pendingId : null
+-        },
+-        cached?.activeWorktreeId === activeWorktreeId ? cached.activeTabIndexes : undefined
+-      )
+-      nextEntries.push(...resolved.entries)
+-      needsOwnerInputs ||= resolved.needsOwnerInputs
+-      activeTabIndexes = resolved.tabIndexes
+-    }
+-    if (hasDistinctHandoff && handoffWorktreeId) {
+-      const resolved = resolveShownEntries(
+-        state,
+-        handoffWorktreeId,
+-        handoffTabs,
+-        handoffGroups,
+-        handoffActiveGroupId,
+-        {
+-          isActive: false,
+-          preparingHandoff: true,
+-          handoffId: pendingId
+-        },
+-        cached?.handoffWorktreeId === handoffWorktreeId ? cached.handoffTabIndexes : undefined
+-      )
+-      nextEntries.push(...resolved.entries)
+-      needsOwnerInputs ||= resolved.needsOwnerInputs
+-      handoffTabIndexes = resolved.tabIndexes
+-    }
+-
+-    const entries =
+-      cached && sameEntries(cached.entries, nextEntries) ? cached.entries : nextEntries
+-    cached = {
+-      activeWorktreeId,
+-      activeTabs,
+-      activeGroups,
+-      activeGroupId,
+-      activeTabIndexes,
+-      pendingId,
+-      handoffWorktreeId,
+-      handoffTabs,
+-      handoffGroups,
+-      handoffActiveGroupId,
+-      handoffTabIndexes,
+-      needsOwnerInputs,
+-      ownerInputs: needsOwnerInputs ? snapshotStructuredAgentSessionOwnerInputs(state) : null,
+-      entries
+-    }
+-    return entries
+-  }
+-}
+-
+ /**
+  * Window-level owner of visible structured chat surfaces.
+  * Keeps one mounted chat surface per visible chat pane slot and swaps props across switches
+@@ -363,14 +103,16 @@ export function createNativeChatSurfaceEntriesSelector(): (
+  */
+ export const NativeChatSurfaceHost = memo(function NativeChatSurfaceHost({
+   activeWorktreeId,
++  visibleWorktreeIds,
+   isTerminalViewActive
+ }: {
+   activeWorktreeId: string | null
++  visibleWorktreeIds?: readonly string[]
+   isTerminalViewActive: boolean
+ }): React.JSX.Element {
+   const selectEntries = useMemo(() => createNativeChatSurfaceEntriesSelector(), [])
+   const shownEntries = useAppStore((state) =>
+-    selectEntries(state, activeWorktreeId, isTerminalViewActive)
++    selectEntries(state, activeWorktreeId, isTerminalViewActive, visibleWorktreeIds)
+   )
+ 
+   const [heldSlots, setHeldSlots] = useState<{
+@@ -381,7 +123,8 @@ export const NativeChatSurfaceHost = memo(function NativeChatSurfaceHost({
+     slotState: assignNativeChatSurfaceSlots(EMPTY_NATIVE_CHAT_SURFACE_SLOT_STATE, shownEntries)
+   }))
+   const unchanged =
+-    heldSlots.entries === shownEntries || sameEntries(heldSlots.entries, shownEntries)
++    heldSlots.entries === shownEntries ||
++    sameNativeChatSurfaceEntries(heldSlots.entries, shownEntries)
+   let slotState = heldSlots.slotState
+   if (!unchanged) {
+     slotState = assignNativeChatSurfaceSlots(heldSlots.slotState, shownEntries)
+diff --git a/src/renderer/src/components/native-chat/pane/routing/StructuredAgentSessionPaneOverlayLayer.tsx b/src/renderer/src/components/native-chat/pane/routing/StructuredAgentSessionPaneOverlayLayer.tsx
+remerge CONFLICT (content): Merge conflict in src/renderer/src/components/native-chat/pane/routing/StructuredAgentSessionPaneOverlayLayer.tsx
+index 3d0628b002..066b9b478d 100644
+--- a/src/renderer/src/components/native-chat/pane/routing/StructuredAgentSessionPaneOverlayLayer.tsx
++++ b/src/renderer/src/components/native-chat/pane/routing/StructuredAgentSessionPaneOverlayLayer.tsx
+@@ -79,7 +79,10 @@ const StructuredAgentSessionOverlaySlot = memo(function StructuredAgentSessionOv
+       onShown={takeChatPaneFlash}
+     >
+       <NativeChatViewTabContext value={viewTab}>
+-        <NativeChatPaneLifetime key={`${owner}:${tab.entityId}`} isVisible={effectsConnected}>
++        <NativeChatPaneLifetime
++          conversationKey={`${owner}:${tab.entityId}`}
++          isVisible={effectsConnected}
++        >
+           <NativeChatHostOutageOwner target={target}>
+             <NativeChatComposerEditorOwner>
+               <ActivityPortalContainer visible={isActive}>
+@@ -148,20 +151,14 @@ const StructuredAgentSessionPaneOverlayLayer = memo(
+   function StructuredAgentSessionPaneOverlayLayer({
+     worktreeId,
+     isWorktreeActive,
+-<<<<<<< ad66d35b9e (Merge upstream main into feat/workspace-grid-view)
+-    isWorktreeFocused = isWorktreeActive
+-  }: {
+-    worktreeId: string
+-    isWorktreeActive: boolean
+-    isWorktreeFocused?: boolean
+-=======
++    isWorktreeFocused = isWorktreeActive,
+     useWindowChatSurface = false
+   }: {
+     worktreeId: string
+     isWorktreeActive: boolean
+-    /** When true, window-level NativeChatSurfaceHost mounts structured chats; this layer only tracks closed tabs and rooms. */
++    isWorktreeFocused?: boolean
++    /** Window-level surfaces own structured chats; this layer still tracks closed tabs and rooms. */
+     useWindowChatSurface?: boolean
+->>>>>>> 1aebcf3026 (fix(github-project): show issue field values in project views (#56045))
+   }): React.JSX.Element {
+     const { unifiedTabs, groups, activeGroupId, preparingHandoff } = useAppStore(
+       useShallow((state) => ({
+@@ -215,8 +212,7 @@ const StructuredAgentSessionPaneOverlayLayer = memo(
+ 
+     return (
+       <>
+-<<<<<<< ad66d35b9e (Merge upstream main into feat/workspace-grid-view)
+-        {mountedTabs.map((tab) => {
++        {visibleStructuredTabs.map((tab) => {
+           const isFocusedSplit = isActive(tab) && tab.groupId === activeGroupId
+           return (
+             <StructuredAgentSessionOverlaySlot
+@@ -246,34 +242,6 @@ const StructuredAgentSessionPaneOverlayLayer = memo(
+             />
+           )
+         })}
+-=======
+-        {visibleStructuredTabs.map((tab) => (
+-          <StructuredAgentSessionOverlaySlot
+-            key={tab.id}
+-            tab={tab}
+-            groupId={tab.groupId}
+-            isActive={Boolean(isWorktreeActive && groupActiveTabById.get(tab.groupId) === tab.id)}
+-            preparingHandoff={preparingHandoff && groupActiveTabById.get(tab.groupId) === tab.id}
+-            isFocusedGroup={Boolean(
+-              isWorktreeActive &&
+-              groupActiveTabById.get(tab.groupId) === tab.id &&
+-              tab.groupId === activeGroupId
+-            )}
+-            hasSplitGroups={groups.length > 1}
+-            onFocusOwningGroup={focusOwningGroup}
+-          />
+-        ))}
+-        {roomTabs.map((tab) => (
+-          <RoomOverlaySlot
+-            key={tab.id}
+-            tab={tab}
+-            isActive={isActive(tab)}
+-            isFocusedGroup={isActive(tab) && tab.groupId === activeGroupId}
+-            hasSplitGroups={groups.length > 1}
+-            onFocusOwningGroup={focusOwningGroup}
+-          />
+-        ))}
+->>>>>>> 1aebcf3026 (fix(github-project): show issue field values in project views (#56045))
+       </>
+     )
+   }
+diff --git a/src/renderer/src/components/native-chat/pane/routing/native-chat-surface-entries.ts b/src/renderer/src/components/native-chat/pane/routing/native-chat-surface-entries.ts
+new file mode 100644
+index 0000000000..1ef41b2e68
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/pane/routing/native-chat-surface-entries.ts
+@@ -0,0 +1,256 @@
++import type { Tab, TabGroup } from '../../../../../../shared/workspace-layout/tab-groups/tab-types'
++import type { useAppStore } from '@/store'
++import type { WorktreeRuntimeOwnerState } from '@/lib/workspace/ownership/worktree-runtime-owner-state'
++import {
++  sameStructuredAgentSessionOwnerInputs,
++  snapshotStructuredAgentSessionOwnerInputs,
++  structuredAgentSessionOwnerForTab
++} from '@/runtime/native-chat/session-ownership/structured-agent-session-owner'
++import { isStructuredTab } from '../../../../../../shared/agent-session/view/structured-agent-session-tab'
++import type {
++  ShownNativeChatSurfaceEntry,
++  StructuredAgentSessionTab
++} from './native-chat-surface-slots'
++
++const EMPTY_UNIFIED_TABS: readonly Tab[] = []
++const EMPTY_GROUPS: readonly TabGroup[] = []
++
++function isStructuredAgentSessionTab(tab: Tab): tab is StructuredAgentSessionTab {
++  return isStructuredTab(tab) && Boolean(tab.agentSessionAgent)
++}
++
++function resolveShownEntries(
++  state: ReturnType<typeof useAppStore.getState>,
++  worktreeId: string,
++  unifiedTabs: readonly Tab[],
++  groups: readonly TabGroup[],
++  activeGroupId: string | undefined,
++  options: {
++    isActive: boolean
++    isWorktreeFocused: boolean
++    preparingHandoff: boolean
++    handoffId: string | null
++  },
++  hintIndexes?: ReadonlyMap<string, number>
++): {
++  entries: ShownNativeChatSurfaceEntry[]
++  needsOwnerInputs: boolean
++  tabIndexes: Map<string, number>
++} {
++  const tabIndexes = new Map<string, number>()
++  if (unifiedTabs.length === 0 || groups.length === 0) {
++    return { entries: [], needsOwnerInputs: false, tabIndexes }
++  }
++  const wantedTabIds = new Set<string>()
++  for (const group of groups) {
++    if (group.activeTabId) {
++      wantedTabIds.add(group.activeTabId)
++    }
++  }
++  if (wantedTabIds.size === 0) {
++    return { entries: [], needsOwnerInputs: false, tabIndexes }
++  }
++  const tabById = new Map<string, StructuredAgentSessionTab>()
++  if (hintIndexes && hintIndexes.size > 0) {
++    for (const tabId of wantedTabIds) {
++      const hint = hintIndexes.get(tabId)
++      if (hint === undefined || hint >= unifiedTabs.length) {
++        continue
++      }
++      const candidate = unifiedTabs[hint]
++      if (candidate?.id !== tabId) {
++        continue
++      }
++      tabIndexes.set(tabId, hint)
++      if (isStructuredAgentSessionTab(candidate)) {
++        tabById.set(tabId, candidate)
++      }
++      wantedTabIds.delete(tabId)
++    }
++  }
++  if (wantedTabIds.size > 0) {
++    for (let index = 0; index < unifiedTabs.length; index += 1) {
++      const tab = unifiedTabs[index]!
++      if (!wantedTabIds.has(tab.id)) {
++        continue
++      }
++      tabIndexes.set(tab.id, index)
++      if (isStructuredAgentSessionTab(tab)) {
++        tabById.set(tab.id, tab)
++      }
++      wantedTabIds.delete(tab.id)
++      if (wantedTabIds.size === 0) {
++        break
++      }
++    }
++  }
++  if (tabById.size === 0) {
++    return { entries: [], needsOwnerInputs: false, tabIndexes }
++  }
++  const entries: ShownNativeChatSurfaceEntry[] = []
++  const hasSplitGroups = groups.length > 1
++  let needsOwnerInputs = false
++  for (const group of groups) {
++    if (!group.activeTabId) {
++      continue
++    }
++    const tab = tabById.get(group.activeTabId)
++    if (!tab) {
++      continue
++    }
++    if (!tab.executionHostId) {
++      needsOwnerInputs = true
++    }
++    const owner = structuredAgentSessionOwnerForTab(state, tab)
++    if (!owner) {
++      continue
++    }
++    entries.push({
++      worktreeId,
++      tab,
++      groupId: group.id,
++      owner,
++      isActive: options.isActive,
++      isWorktreeFocused: options.isWorktreeFocused,
++      isFocusedGroup: options.isActive && group.id === activeGroupId,
++      preparingHandoff: options.preparingHandoff,
++      hasSplitGroups,
++      handoffId: options.handoffId
++    })
++  }
++  return { entries, needsOwnerInputs, tabIndexes }
++}
++
++function sameEntry(a: ShownNativeChatSurfaceEntry, b: ShownNativeChatSurfaceEntry): boolean {
++  return (
++    a.worktreeId === b.worktreeId &&
++    a.tab === b.tab &&
++    a.groupId === b.groupId &&
++    a.owner === b.owner &&
++    a.isActive === b.isActive &&
++    a.isWorktreeFocused === b.isWorktreeFocused &&
++    a.isFocusedGroup === b.isFocusedGroup &&
++    a.preparingHandoff === b.preparingHandoff &&
++    a.hasSplitGroups === b.hasSplitGroups &&
++    a.handoffId === b.handoffId
++  )
++}
++
++export function sameNativeChatSurfaceEntries(
++  a: readonly ShownNativeChatSurfaceEntry[],
++  b: readonly ShownNativeChatSurfaceEntry[]
++): boolean {
++  return a.length === b.length && a.every((entry, index) => sameEntry(entry, b[index]!))
++}
++
++const EMPTY_ENTRIES: readonly ShownNativeChatSurfaceEntry[] = []
++
++type WorkspaceSurfaceInputs = {
++  worktreeId: string
++  tabs: readonly Tab[]
++  groups: readonly TabGroup[]
++  activeGroupId: string | undefined
++  isActive: boolean
++  isWorktreeFocused: boolean
++  preparingHandoff: boolean
++  handoffId: string | null
++}
++
++type CachedWorkspaceSurfaceInputs = WorkspaceSurfaceInputs & {
++  tabIndexes: ReadonlyMap<string, number>
++}
++
++function sameWorkspaceInputs(a: WorkspaceSurfaceInputs, b: WorkspaceSurfaceInputs): boolean {
++  return (
++    a.worktreeId === b.worktreeId &&
++    a.tabs === b.tabs &&
++    a.groups === b.groups &&
++    a.activeGroupId === b.activeGroupId &&
++    a.isActive === b.isActive &&
++    a.isWorktreeFocused === b.isWorktreeFocused &&
++    a.preparingHandoff === b.preparingHandoff &&
++    a.handoffId === b.handoffId
++  )
++}
++
++/** Keyed slice references keep unrelated store writes from traversing workspace tabs. */
++export function createNativeChatSurfaceEntriesSelector(): (
++  state: ReturnType<typeof useAppStore.getState>,
++  activeWorktreeId: string | null,
++  isTerminalViewActive: boolean,
++  visibleWorktreeIds?: readonly string[]
++) => readonly ShownNativeChatSurfaceEntry[] {
++  let cached: {
++    workspaces: readonly CachedWorkspaceSurfaceInputs[]
++    needsOwnerInputs: boolean
++    ownerInputs: WorktreeRuntimeOwnerState | null
++    entries: readonly ShownNativeChatSurfaceEntry[]
++  } | null = null
++
++  return (state, activeWorktreeId, isTerminalViewActive, visibleWorktreeIds) => {
++    if (!isTerminalViewActive) {
++      cached = null
++      return EMPTY_ENTRIES
++    }
++    const visibleIds = new Set(visibleWorktreeIds ?? (activeWorktreeId ? [activeWorktreeId] : []))
++    const pendingId = state.activePendingCreationId ?? null
++    const pending = pendingId ? state.pendingWorktreeCreations[pendingId] : undefined
++    const handoffWorktreeId =
++      pending?.chatInputHandedOff && pending.worktreeId ? pending.worktreeId : null
++    const worktreeIds = [...visibleIds]
++    if (handoffWorktreeId && !visibleIds.has(handoffWorktreeId)) {
++      worktreeIds.push(handoffWorktreeId)
++    }
++    const workspaces: WorkspaceSurfaceInputs[] = worktreeIds.map((worktreeId) => ({
++      worktreeId,
++      tabs: state.unifiedTabsByWorktree[worktreeId] ?? EMPTY_UNIFIED_TABS,
++      groups: state.groupsByWorktree[worktreeId] ?? EMPTY_GROUPS,
++      activeGroupId: state.activeGroupIdByWorktree[worktreeId],
++      isActive: visibleIds.has(worktreeId),
++      isWorktreeFocused: worktreeId === activeWorktreeId,
++      preparingHandoff: worktreeId === handoffWorktreeId,
++      handoffId: worktreeId === handoffWorktreeId ? pendingId : null
++    }))
++    if (
++      cached &&
++      cached.workspaces.length === workspaces.length &&
++      workspaces.every((inputs, index) =>
++        sameWorkspaceInputs(inputs, cached!.workspaces[index]!)
++      ) &&
++      (!cached.needsOwnerInputs ||
++        (cached.ownerInputs !== null &&
++          sameStructuredAgentSessionOwnerInputs(cached.ownerInputs, state)))
++    ) {
++      return cached.entries
++    }
++
++    const nextEntries: ShownNativeChatSurfaceEntry[] = []
++    let needsOwnerInputs = false
++    const nextWorkspaces = workspaces.map((inputs): CachedWorkspaceSurfaceInputs => {
++      const previous = cached?.workspaces.find((entry) => entry.worktreeId === inputs.worktreeId)
++      const resolved = resolveShownEntries(
++        state,
++        inputs.worktreeId,
++        inputs.tabs,
++        inputs.groups,
++        inputs.activeGroupId,
++        inputs,
++        previous?.tabIndexes
++      )
++      nextEntries.push(...resolved.entries)
++      needsOwnerInputs ||= resolved.needsOwnerInputs
++      return { ...inputs, tabIndexes: resolved.tabIndexes }
++    })
++    const entries =
++      cached && sameNativeChatSurfaceEntries(cached.entries, nextEntries)
++        ? cached.entries
++        : nextEntries
++    cached = {
++      workspaces: nextWorkspaces,
++      needsOwnerInputs,
++      ownerInputs: needsOwnerInputs ? snapshotStructuredAgentSessionOwnerInputs(state) : null,
++      entries
++    }
++    return entries
++  }
++}
+diff --git a/src/renderer/src/components/native-chat/pane/routing/native-chat-surface-host.performance.test.ts b/src/renderer/src/components/native-chat/pane/routing/native-chat-surface-host.performance.test.ts
+index 997579e812..43b16c287c 100644
+--- a/src/renderer/src/components/native-chat/pane/routing/native-chat-surface-host.performance.test.ts
++++ b/src/renderer/src/components/native-chat/pane/routing/native-chat-surface-host.performance.test.ts
+@@ -96,6 +96,59 @@ function makeState(
+ }
+ 
+ describe('NativeChatSurfaceHost selector perf contract', () => {
++  it('keeps six visible workspaces cached and resolves a visible handoff only once', () => {
++    const ids = Array.from({ length: 6 }, (_, index) => `grid-${index}`)
++    const state = makeState(ids[0]!, [], [], 'group-0')
++    const tracked = ids.map((worktreeId, index) => {
++      const groupId = `group-${index}`
++      const bucket = createCountingTabs(
++        Array.from({ length: 1000 }, (_, tabIndex) =>
++          makeChatTab(`${worktreeId}-${tabIndex}`, worktreeId, groupId, LOCAL_EXECUTION_HOST_ID)
++        )
++      )
++      state.unifiedTabsByWorktree[worktreeId] = bucket.tabs
++      state.groupsByWorktree[worktreeId] = [
++        { id: groupId, worktreeId, activeTabId: `${worktreeId}-999`, tabOrder: [] }
++      ]
++      state.activeGroupIdByWorktree[worktreeId] = groupId
++      return bucket
++    })
++    const select = createNativeChatSurfaceEntriesSelector()
++    const first = select(state, ids[0]!, true, ids)
++    expect(first).toHaveLength(6)
++    expect(first.every((entry) => entry.isActive)).toBe(true)
++    expect(
++      first.filter((entry) => entry.isWorktreeFocused).map((entry) => entry.worktreeId)
++    ).toEqual(['grid-0'])
++    for (const bucket of tracked) {
++      bucket.reset()
++    }
++    for (let index = 0; index < 200; index += 1) {
++      expect(select({ ...state }, ids[0]!, true, [...ids])).toBe(first)
++    }
++    expect(tracked.map((bucket) => bucket.visits())).toEqual([0, 0, 0, 0, 0, 0])
++
++    const focused = select(state, ids[1]!, true, ids)
++    expect(focused.map((entry) => entry.tab.id)).toEqual(first.map((entry) => entry.tab.id))
++    expect(
++      focused.filter((entry) => entry.isWorktreeFocused).map((entry) => entry.worktreeId)
++    ).toEqual(['grid-1'])
++    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: narrow pending creation for the selector contract.
++    const handoffState = {
++      ...state,
++      activePendingCreationId: 'grid-handoff',
++      pendingWorktreeCreations: {
++        'grid-handoff': { chatInputHandedOff: true, worktreeId: 'grid-1' }
++      }
++    } as unknown as AppStoreState
++    const handoff = select(handoffState, ids[0]!, true, ids)
++    expect(handoff).toHaveLength(6)
++    expect(
++      handoff.filter((entry) => entry.preparingHandoff).map((entry) => entry.worktreeId)
++    ).toEqual(['grid-1'])
++    expect(handoff.find((entry) => entry.worktreeId === 'grid-1')?.handoffId).toBe('grid-handoff')
++  })
++
+   it.each([100, 1000])(
+     'performs 0 tab visits across 200 unrelated store publications with %i workspace tabs',
+     (tabCount) => {
+diff --git a/src/renderer/src/components/native-chat/pane/routing/native-chat-surface-slots.ts b/src/renderer/src/components/native-chat/pane/routing/native-chat-surface-slots.ts
+index 983b33da88..ea31b8f143 100644
+--- a/src/renderer/src/components/native-chat/pane/routing/native-chat-surface-slots.ts
++++ b/src/renderer/src/components/native-chat/pane/routing/native-chat-surface-slots.ts
+@@ -11,6 +11,7 @@ export type ShownNativeChatSurfaceEntry = {
+   groupId: string
+   owner: string
+   isActive: boolean
++  isWorktreeFocused?: boolean
+   isFocusedGroup: boolean
+   preparingHandoff: boolean
+   hasSplitGroups: boolean
+diff --git a/src/renderer/src/components/terminal/workbench/TerminalSplitWorkspaceSurfaces.tsx b/src/renderer/src/components/terminal/workbench/TerminalSplitWorkspaceSurfaces.tsx
+remerge CONFLICT (content): Merge conflict in src/renderer/src/components/terminal/workbench/TerminalSplitWorkspaceSurfaces.tsx
+index 22931116dc..266eaa62f8 100644
+--- a/src/renderer/src/components/terminal/workbench/TerminalSplitWorkspaceSurfaces.tsx
++++ b/src/renderer/src/components/terminal/workbench/TerminalSplitWorkspaceSurfaces.tsx
+@@ -42,17 +42,14 @@ export function TerminalSplitWorkspaceSurfaces({
+   if (!anyMountedWorktreeHasLayout) {
+     return null
+   }
+-<<<<<<< ad66d35b9e (Merge upstream main into feat/workspace-grid-view)
+   const gridViewCellRectFor = (workspaceId: string) =>
+     gridViewCellRects[visibleWorkspaceIds.indexOf(workspaceId)] ?? null
+   const renderedWorkspaceIds = new Set<string>()
+   const mountedWorkspaceIds = new Set<string>()
+   // Why the grid view stays shown without an active layout: opening an empty member can seed
+   // its first tab asynchronously, and the other cells must not vanish meanwhile.
+-=======
+   const activeChatWorktreeId =
+     activeView === 'terminal' && Boolean(effectiveActiveLayout) ? renderedActiveWorktreeId : null
+->>>>>>> 1aebcf3026 (fix(github-project): show issue field values in project views (#56045))
+   return (
+     <div
+       className={`relative flex flex-1 min-w-0 min-h-0 overflow-hidden${
+@@ -112,7 +109,6 @@ export function TerminalSplitWorkspaceSurfaces({
+             />
+           )
+         })}
+-<<<<<<< ad66d35b9e (Merge upstream main into feat/workspace-grid-view)
+       {isGridViewVisible
+         ? workspaceSurfaces
+             .filter(
+@@ -137,12 +133,11 @@ export function TerminalSplitWorkspaceSurfaces({
+               ) : null
+             })
+         : null}
+-=======
+       <NativeChatSurfaceHost
+         activeWorktreeId={activeChatWorktreeId}
++        visibleWorktreeIds={visibleWorkspaceIds.filter((id) => renderedWorkspaceIds.has(id))}
+         isTerminalViewActive={activeView === 'terminal'}
+       />
+->>>>>>> 1aebcf3026 (fix(github-project): show issue field values in project views (#56045))
+     </div>
+   )
+ }
+diff --git a/src/renderer/src/components/terminal/workbench/WorkspacePaneOverlayLayers.tsx b/src/renderer/src/components/terminal/workbench/WorkspacePaneOverlayLayers.tsx
+remerge CONFLICT (content): Merge conflict in src/renderer/src/components/terminal/workbench/WorkspacePaneOverlayLayers.tsx
+index 22c45c9f86..9440d1a8c9 100644
+--- a/src/renderer/src/components/terminal/workbench/WorkspacePaneOverlayLayers.tsx
++++ b/src/renderer/src/components/terminal/workbench/WorkspacePaneOverlayLayers.tsx
+@@ -113,11 +113,8 @@ export function WorkspacePaneOverlayLayers({
+           <LazyStructuredAgentSessionPaneOverlayLayer
+             worktreeId={worktreeId}
+             isWorktreeActive={isVisible}
+-<<<<<<< ad66d35b9e (Merge upstream main into feat/workspace-grid-view)
+             isWorktreeFocused={isFocused}
+-=======
+             useWindowChatSurface={useWindowChatSurface}
+->>>>>>> 1aebcf3026 (fix(github-project): show issue field values in project views (#56045))
+           />
+         </Suspense>
+       ) : null}
+diff --git a/src/renderer/src/i18n/locales/en.json b/src/renderer/src/i18n/locales/en.json
+remerge CONFLICT (content): Merge conflict in src/renderer/src/i18n/locales/en.json
+index fcae28f2b6..7f8bc72f9c 100644
+--- a/src/renderer/src/i18n/locales/en.json
++++ b/src/renderer/src/i18n/locales/en.json
+@@ -21507,7 +21507,6 @@
+         "wslDistro": "WSL distro",
+         "wslDistroHint": "A Linux distro on this PC"
+       },
+-<<<<<<< ad66d35b9e (Merge upstream main into feat/workspace-grid-view)
+       "workspace-grid-view": {
+         "WorkspaceGridViewCellHeader": {
+           "cellNameWithProject": "{{value0}} ({{value1}})",
+@@ -21519,7 +21518,7 @@
+           "openNamedWorkspace": "Open Workspace: {{value0}}",
+           "openWorkspace": "Open Workspace"
+         }
+-=======
++      },
+       "ManagedSignInGate": {
+         "invalidTitle": "Organization policy error",
+         "invalidDescription": "This device has an invalid Orca managed configuration. Contact your IT administrator to fix the policy.",
+@@ -21540,7 +21539,6 @@
+         "orgSwitchDescription": "Your active organization is not approved for this device. Switch to an approved organization to continue.",
+         "switchToNamedOrg": "Switch to {{org}}",
+         "switchOrg": "Switch organization"
+->>>>>>> 1aebcf3026 (fix(github-project): show issue field values in project views (#56045))
+       }
+     },
+     "i18n": {
