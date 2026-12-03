@@ -21170,6 +21170,10 @@
           "openingWorkspace": "Opening workspace…",
           "openNamedWorkspace": "Open Workspace: {{value0}}",
           "openWorkspace": "Open Workspace"
+        },
+        "WorkspaceGridViewPairDirectionButton": {
+          "sideBySide": "Arrange workspaces side by side",
+          "stacked": "Stack workspaces vertically"
         }
       }
     },

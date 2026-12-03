@@ -51,6 +51,35 @@ describe('createWorkspaceGridViewSlice', () => {
     expect(makeStore('a').getState().workspaceGridViewMemberIds).toEqual(['a', 'b', 'c'])
   })
 
+  it('restores pair direction without replacing membership and falls back for unknown values', () => {
+    const directionKey = 'orca.workspace-grid-view.pair-direction.v1'
+    storage.values.set(STORAGE_KEY, JSON.stringify(['a', 'b']))
+    const store = makeStore('a')
+    expect(store.getState().workspaceGridViewPairDirection).toBe('horizontal')
+    store.getState().setWorkspaceGridViewPairDirection('vertical')
+
+    const restored = makeStore('a')
+    expect(restored.getState().workspaceGridViewPairDirection).toBe('vertical')
+    expect(restored.getState().workspaceGridViewMemberIds).toEqual(['a', 'b'])
+    restored.getState().setWorkspaceGridViewPairDirection('horizontal')
+    expect(makeStore('a').getState().workspaceGridViewPairDirection).toBe('horizontal')
+
+    storage.values.set(directionKey, 'future-layout')
+    expect(makeStore('a').getState().workspaceGridViewPairDirection).toBe('horizontal')
+    expect(makeStore('a').getState().workspaceGridViewMemberIds).toEqual(['a', 'b'])
+    vi.stubGlobal('localStorage', {
+      getItem: () => {
+        throw new Error('blocked')
+      },
+      setItem: () => {
+        throw new Error('blocked')
+      }
+    })
+    const unavailable = makeStore('a')
+    unavailable.getState().setWorkspaceGridViewPairDirection('vertical')
+    expect(unavailable.getState().workspaceGridViewPairDirection).toBe('vertical')
+  })
+
   it('ignores saved grid views that are malformed', () => {
     storage.values.set(STORAGE_KEY, '{not json')
     expect(makeStore('a').getState().workspaceGridViewMemberIds).toEqual([])

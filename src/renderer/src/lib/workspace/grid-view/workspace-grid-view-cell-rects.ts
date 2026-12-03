@@ -1,3 +1,5 @@
+import type { TabGroupSplitDirection } from '../../../../../shared/workspace-layout/tab-groups/tab-types'
+
 /** A grid view cell as percentages of the workbench, so cells follow window resizes without measuring. */
 export type WorkspaceGridViewCellRect = {
   left: number
@@ -29,11 +31,14 @@ export function workspaceGridViewCellEdges(
 }
 
 /** Near-square grid, filled row by row; a short last row stretches its cells across the full width. */
-export function computeWorkspaceGridViewCellRects(count: number): WorkspaceGridViewCellRect[] {
+export function computeWorkspaceGridViewCellRects(
+  count: number,
+  pairDirection: TabGroupSplitDirection = 'horizontal'
+): WorkspaceGridViewCellRect[] {
   if (count <= 0) {
     return []
   }
-  const columns = Math.ceil(Math.sqrt(count))
+  const columns = count === 2 && pairDirection === 'vertical' ? 1 : Math.ceil(Math.sqrt(count))
   const rows = Math.ceil(count / columns)
   const height = 100 / rows
   const rects: WorkspaceGridViewCellRect[] = []

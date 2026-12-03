@@ -104,6 +104,9 @@ export function useTerminalWorkspaceFoundation() {
     [workspaceSurfaceIds]
   )
   const workspaceGridViewMemberIds = useAppStore((state) => state.workspaceGridViewMemberIds)
+  const workspaceGridViewPairDirection = useAppStore(
+    (state) => state.workspaceGridViewPairDirection
+  )
   // Why separate from renderedActiveWorktreeId: grid view members are on screen together, but only
   // the active one owns keyboard focus and global shortcuts.
   const visibleWorkspaceIds = useReusedArrayIdentity(
@@ -154,6 +157,7 @@ export function useTerminalWorkspaceFoundation() {
     activeWorktreeId,
     renderedActiveWorktreeId,
     visibleWorkspaceIds,
+    workspaceGridViewPairDirection,
     activeWorktreeDeferralHostId,
     activeView,
     tabsByWorktree,

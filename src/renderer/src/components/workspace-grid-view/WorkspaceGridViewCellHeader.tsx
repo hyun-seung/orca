@@ -12,6 +12,7 @@ import { removeWorkspaceFromGridViewKeepingFocus } from '@/lib/workspace/grid-vi
 import { resolveWorktreeDisplayName } from '@/lib/workspace/display/worktree-default-display-name'
 import { selectFolderWorkspaces } from '@/store/workspaces/catalog/workspace-record-fields'
 import { WORKSPACE_GRID_VIEW_CELL_ACTION_ATTR } from './workspace-grid-view-cell-frame'
+import { WorkspaceGridViewPairDirectionButton } from './WorkspaceGridViewPairDirectionButton'
 
 // Why the tab-strip look: the focused cell reads like the focused tab, with the same tint and bar.
 const FOCUSED_CELL_INDICATOR_CLASSES =
@@ -64,11 +65,13 @@ export function WorkspaceGridViewCellHeader({
   workspaceId,
   workspacePath,
   isFocused,
+  showPairDirectionToggle = false,
   windowCorners
 }: {
   workspaceId: string
   workspacePath: string
   isFocused: boolean
+  showPairDirectionToggle?: boolean
   /** Corners where the floating sidebar toggles and window controls overlay this header. */
   windowCorners: { topLeft: boolean; topRight: boolean }
 }): React.JSX.Element {
@@ -106,12 +109,16 @@ export function WorkspaceGridViewCellHeader({
       ) : null}
       <span className="min-w-0 truncate font-medium">{title}</span>
       {repoName ? <span className="min-w-0 truncate text-muted-foreground">{repoName}</span> : null}
+      <span className="ml-auto" />
+      {showPairDirectionToggle && windowCorners.topLeft ? (
+        <WorkspaceGridViewPairDirectionButton />
+      ) : null}
       <Tooltip>
         <TooltipTrigger asChild>
           <Button
             variant="ghost"
             size="icon-xs"
-            className="ml-auto shrink-0"
+            className="shrink-0"
             aria-label={removeAccessibleName}
             {...{ [WORKSPACE_GRID_VIEW_CELL_ACTION_ATTR]: 'remove' }}
             onClick={() => removeWorkspaceFromGridViewKeepingFocus(workspaceId)}

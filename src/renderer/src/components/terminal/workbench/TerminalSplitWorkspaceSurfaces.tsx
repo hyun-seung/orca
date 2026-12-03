@@ -29,14 +29,21 @@ export function TerminalSplitWorkspaceSurfaces({
     renderedActiveWorktreeId,
     startupTerminalTabHold,
     visibleWorkspaceIds,
+    workspaceGridViewPairDirection,
     workspaceSurfaces
   } = controller
   // Every browser guest has this and TerminalSurface as ancestors; both must allow compositing for remote control to receive frames.
   const retainBrowserGuestPaint = useAnyBrowserGuestNeedsPaint(!effectiveActiveLayout)
   const isGridViewVisible = activeView === 'terminal' && visibleWorkspaceIds.length > 1
   const gridViewCellRects = useMemo(
-    () => (isGridViewVisible ? computeWorkspaceGridViewCellRects(visibleWorkspaceIds.length) : []),
-    [isGridViewVisible, visibleWorkspaceIds.length]
+    () =>
+      isGridViewVisible
+        ? computeWorkspaceGridViewCellRects(
+            visibleWorkspaceIds.length,
+            workspaceGridViewPairDirection
+          )
+        : [],
+    [isGridViewVisible, visibleWorkspaceIds.length, workspaceGridViewPairDirection]
   )
   if (!anyMountedWorktreeHasLayout) {
     return null
@@ -83,6 +90,7 @@ export function TerminalSplitWorkspaceSurfaces({
               isVisible={isVisible}
               isFocused={isVisible && workspace.id === renderedActiveWorktreeId}
               gridViewCellRect={isGridViewVisible ? gridViewCellRectFor(workspace.id) : null}
+              showPairDirectionToggle={visibleWorkspaceIds.length === 2}
               shouldMeasureHiddenWorktree={shouldMeasureHiddenWorktree}
               prewarmStage={
                 shouldMeasureHiddenWorktree
@@ -123,6 +131,7 @@ export function TerminalSplitWorkspaceSurfaces({
                   workspacePath={workspace.path}
                   rect={rect}
                   isFocused={isFocused}
+                  showPairDirectionToggle={visibleWorkspaceIds.length === 2}
                   // Why unmounted counts as opening: a restored member mounts only once startup
                   // releases its terminal hold, and offering to open it before then is wrong.
                   isOpening={isFocused || !mountedWorkspaceIds.has(workspace.id)}

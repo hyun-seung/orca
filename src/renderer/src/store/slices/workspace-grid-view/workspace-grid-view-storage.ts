@@ -1,6 +1,26 @@
 import { WORKSPACE_GRID_VIEW_MAX_MEMBERS } from '@/lib/workspace/grid-view/workspace-grid-view-membership'
+import type { TabGroupSplitDirection } from '../../../../../shared/workspace-layout/tab-groups/tab-types'
 
 const STORAGE_KEY = 'orca.workspace-grid-view.members.v1'
+const PAIR_DIRECTION_STORAGE_KEY = 'orca.workspace-grid-view.pair-direction.v1'
+
+export function loadWorkspaceGridViewPairDirection(): TabGroupSplitDirection {
+  try {
+    return localStorage.getItem(PAIR_DIRECTION_STORAGE_KEY) === 'vertical'
+      ? 'vertical'
+      : 'horizontal'
+  } catch {
+    return 'horizontal'
+  }
+}
+
+export function saveWorkspaceGridViewPairDirection(direction: TabGroupSplitDirection): void {
+  try {
+    localStorage.setItem(PAIR_DIRECTION_STORAGE_KEY, direction)
+  } catch {
+    // Keep the current window usable when device storage is unavailable.
+  }
+}
 
 export function loadWorkspaceGridViewMemberIds(): readonly string[] {
   try {

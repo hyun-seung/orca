@@ -33,6 +33,7 @@ export const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
   isVisible,
   isFocused = isVisible,
   gridViewCellRect = null,
+  showPairDirectionToggle = false,
   shouldMeasureHiddenWorktree,
   prewarmStage,
   shouldColdParkTerminalPanes,
@@ -51,6 +52,7 @@ export const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
   isFocused?: boolean
   /** Set while this workspace is one cell of the grid view. */
   gridViewCellRect?: WorkspaceGridViewCellRect | null
+  showPairDirectionToggle?: boolean
   shouldMeasureHiddenWorktree: boolean
   /** Hover intent: mount, then lay out, then render the revealable terminals while hidden. */
   prewarmStage: TerminalPrewarmStage | null
@@ -122,6 +124,7 @@ export const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
           workspacePath={worktreePath}
           isFocused={isFocused}
           windowCorners={workspaceGridViewCellWindowCorners(gridViewCell)}
+          showPairDirectionToggle={showPairDirectionToggle}
         />
       ) : null}
       {surfaceReleased ? null : (

@@ -18,12 +18,14 @@ export function WorkspaceGridViewEmptyCell({
   workspacePath,
   rect,
   isFocused,
+  showPairDirectionToggle = false,
   isOpening
 }: {
   workspaceId: string
   workspacePath: string
   rect: WorkspaceGridViewCellRect
   isFocused: boolean
+  showPairDirectionToggle?: boolean
   /** True while the member is being opened or restored, so there is nothing to offer yet. */
   isOpening: boolean
 }): React.JSX.Element {
@@ -40,6 +42,7 @@ export function WorkspaceGridViewEmptyCell({
         workspacePath={workspacePath}
         isFocused={isFocused}
         windowCorners={workspaceGridViewCellWindowCorners(rect)}
+        showPairDirectionToggle={showPairDirectionToggle}
       />
       <div className="flex flex-1 items-center justify-center bg-background">
         {isOpening ? (

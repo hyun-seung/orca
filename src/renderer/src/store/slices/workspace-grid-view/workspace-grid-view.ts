@@ -1,4 +1,5 @@
 import type { StateCreator } from 'zustand'
+import type { TabGroupSplitDirection } from '../../../../../shared/workspace-layout/tab-groups/tab-types'
 import { parseWorkspaceKey } from '../../../../../shared/workspace/identity/workspace-scope'
 import {
   addWorkspaceGridViewMember,
@@ -8,13 +9,17 @@ import type { AppState } from '../../types'
 import { selectFolderWorkspaces } from '@/store/workspaces/catalog/workspace-record-fields'
 import {
   loadWorkspaceGridViewMemberIds,
-  saveWorkspaceGridViewMemberIds
+  saveWorkspaceGridViewMemberIds,
+  loadWorkspaceGridViewPairDirection,
+  saveWorkspaceGridViewPairDirection
 } from './workspace-grid-view-storage'
 
 export type WorkspaceGridViewSlice = {
   /** Workspaces shown together on the grid view, in cell order. Window presentation only: never
    *  sent to paired hosts or mobile clients. */
   workspaceGridViewMemberIds: readonly string[]
+  workspaceGridViewPairDirection: TabGroupSplitDirection
+  setWorkspaceGridViewPairDirection: (direction: TabGroupSplitDirection) => void
   addWorkspaceToGridView: (workspaceId: string) => void
   removeWorkspaceFromGridView: (workspaceId: string) => void
 }
@@ -47,6 +52,15 @@ export const createWorkspaceGridViewSlice: StateCreator<
 
   return {
     workspaceGridViewMemberIds: loadWorkspaceGridViewMemberIds(),
+    workspaceGridViewPairDirection: loadWorkspaceGridViewPairDirection(),
+
+    setWorkspaceGridViewPairDirection: (direction) => {
+      if (get().workspaceGridViewPairDirection === direction) {
+        return
+      }
+      set({ workspaceGridViewPairDirection: direction })
+      saveWorkspaceGridViewPairDirection(direction)
+    },
 
     addWorkspaceToGridView: (workspaceId) => {
       const state = get()
